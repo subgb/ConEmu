@@ -3171,14 +3171,19 @@ CSI P s @			Insert P s (Blank) Character(s) (default = 1) (ICH)
 		LinesDelete(hConsoleOutput, (Code.ArgC > 0 && Code.ArgV[0] > 0) ? Code.ArgV[0] : 1);
 		break;
 
-	case L'@':
-		// Insert P s (Blank) Character(s) (default = 1) (ICH).
-		ScrollLine(hConsoleOutput, ((Code.ArgC > 0 && Code.ArgV[0] > 0) ? Code.ArgV[0] : 1));
+	case L'@': // Insert blank characters (ICH)
+	case L'P': // Delete characters (DCH)
+	{
+		// ScrollLine fills vacated cells with the console's current attributes.
+		if (lbApply)
+		{
+			ReSetDisplayParm(hConsoleOutput, FALSE, TRUE);
+			lbApply = FALSE;
+		}
+		const int count = (Code.ArgC > 0 && Code.ArgV[0] > 0) ? Code.ArgV[0] : 1;
+		ScrollLine(hConsoleOutput, (Code.Action == L'@') ? count : -count);
 		break;
-	case L'P':
-		// Delete P s Character(s) (default = 1) (DCH).
-		ScrollLine(hConsoleOutput, -((Code.ArgC > 0 && Code.ArgV[0] > 0) ? Code.ArgV[0] : 1));
-		break;
+	}
 
 	case L'T':
 		// Scroll whole page down by n (default 1) lines. New lines are added at the top.
