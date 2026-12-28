@@ -680,7 +680,7 @@ TEST(VConText, FrameColumns)
 		ASSERT_TRUE(line.ParseLine(true, width, fontWidth, 1, text, attrs, nullptr, nullptr));
 		unsigned index = 0;
 		VConTextPart *part = nullptr, *next = nullptr;
-		bool found = false;
+		VConTextPart* border = nullptr;
 		while (line.GetNextPart(index, part, next))
 		{
 			// Supply fixed font metrics as VirtualConsole does before polishing.
@@ -688,15 +688,20 @@ TEST(VConText, FrameColumns)
 				part->CharWidth[i] = (part->Attrs[i].Flags2 & CharAttr2_DoubleSpaced) ? 2 * fontWidth : fontWidth;
 			if (part->Index == right)
 			{
-				found = true;
+				border = part;
 				EXPECT_NE(0u, part->Flags & TRF_PosFixed);
 				EXPECT_EQ(sample.frameColumn, part->Cell);
 			}
 		}
-		ASSERT_TRUE(found);
+		ASSERT_NE(nullptr, border);
 		DWORD coords[width] = {};
 		line.PolishParts(coords);
-		EXPECT_EQ(sample.frameColumn * fontWidth, coords[right - 1]);
+		// The previous glyph may end a pixel early after proportional
+		// compression. Measure the frame itself and check for overlap.
+		EXPECT_EQ(sample.frameColumn * fontWidth, border->PositionX);
+		EXPECT_LE(coords[right - 1], border->PositionX);
+		if (sample.marker == packed)
+			EXPECT_EQ(border->PositionX, coords[right - 1]);
 		EXPECT_EQ((sample.frameColumn + 1) * fontWidth, coords[right]);
 	}
 }
