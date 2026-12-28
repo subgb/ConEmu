@@ -3266,16 +3266,16 @@ CSI P s @			Insert P s (Blank) Character(s) (default = 1) (ICH)
 				gDisplayOpt.ShowRawAnsi = (Code.Action == L'h');
 				break;
 			case 7:
-				//ESC [ ? 7 h
-				//	  DECAWM (default off): Set autowrap on.  In this mode, a graphic
-				//	  character emitted after column 80 (or column 132 of DECCOLM is on)
-				//	  forces a wrap to the beginning of the following line first.
-				//ESC [ = 7 h
-				//    Enables line wrapping
-				//ESC [ 7 ; _col_ h
-				//    Our extension. _col_ - wrap at column (1-based), default = 80
-				if ((gDisplayOpt.WrapWasSet = (Code.Action == L'h')))
+				gDisplayOpt.WrapWasSet = (Code.Action == L'h');
+				if ((Code.PvtLen == 1) && (Code.Pvt[0] == L'?'))
 				{
+					// DEC ?7 toggles autowrap. Extra parameters are modes, not columns.
+					// Leave ewtf_WrapAt unset so ExtWriteText uses the live buffer width.
+					gDisplayOpt.WrapAt = 0;
+				}
+				else if (gDisplayOpt.WrapWasSet)
+				{
+					// Keep ConEmu's CSI 7 ; col h extension and its 80-column default.
 					gDisplayOpt.WrapAt = ((Code.ArgC > 1) && (Code.ArgV[1] > 0)) ? static_cast<SHORT>(Code.ArgV[1]) : 80;
 				}
 				break;
