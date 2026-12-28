@@ -6947,8 +6947,18 @@ bool CRealConsole::ProcessXtermSubst(const INPUT_RECORD& r)
 			{
 				INPUT_RECORD rc = r;
 				// xTerm requires "visible" coordinates
-				rc.Event.MouseEvent.dwMousePosition = BufferToScreen(r.Event.MouseEvent.dwMousePosition);
+				auto& pos = rc.Event.MouseEvent.dwMousePosition;
+				pos = BufferToScreen(r.Event.MouseEvent.dwMousePosition);
 				TermMouseMode mode = m_Term.nMouseMode;
+				if (pos.X > 0 && (mode & (tmm_X10 | tmm_VT200 | tmm_BTN | tmm_ANY)))
+				{
+					// ClientToConsole returns a packed glyph index. VT reports screen cells.
+					CRConDataGuard data;
+					ConsoleLinePtr line = {};
+					MSectionLock lock;
+					if (mp_ABuf->GetConsoleLine(pos.Y, data, line, &lock))
+						pos.X = MakeShort(line.GetCellColumn(pos.X));
+				}
 				if (!mode)
 				{
 					//LPCWSTR pszPrcName = GetActiveProcessName();

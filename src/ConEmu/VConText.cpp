@@ -34,6 +34,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "OptionsClass.h"
 #include "RealConsole.h"
 #include "VConText.h"
+#include "RConData.h"
 #include <math.h>
 
 #include "../common/wcchars.h"
@@ -430,6 +431,7 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 	const bool bEnhanceGraphics = gpSet->isEnhanceGraphics;
 	const bool bUseAlternativeFont = _bool(gpSet->isFixFarBorders);
+	unsigned collapsedCells = 0;
 
 	for (unsigned j = 0; j < TextWidth;)
 	{
@@ -441,8 +443,9 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 		VConTextPart* p = TextParts+(PartsCount++);
 
-		//TODO: DBCS cell number, it may differ from j
-		p->Init(j, j, this);
+		// The dialog map and text arrays use packed indices. Only the drawing
+		// position needs the screen columns omitted by ReadConsoleOutputEx.
+		p->Init(j, std::min(j + collapsedCells, TextWidth - 1), this);
 
 		// Process Far Dialogs to justify rectangles and frames
 		TextPartFlags dlgBorder = j ? isDialogBorderCoord(j) : TRF_None;
@@ -579,6 +582,12 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 		/* *** We shall prepare this token (default/initial widths must be set) *** */
 		_ASSERTE(j2>j);
 		p->SetLen(j2-j, FontWidth);
+
+		for (unsigned x = j; x < j2; ++x)
+		{
+			if (ConsoleLinePtr::IsCollapsedDbcsCell(ConAttrLine[x].ConAttr))
+				++collapsedCells;
+		}
 
 		#if 0
 		TotalLineWidth += p->TotalWidth;

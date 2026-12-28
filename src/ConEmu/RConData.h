@@ -34,6 +34,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "RefRelease.h"
 #include "../common/MFileMapping.h"
 #include "../common/ConsoleAnnotation.h"
+#include "../common/ConsoleRead.h"
 #include "../common/RgnDetect.h" // struct CharAttr
 
 class CRealConsole;
@@ -49,6 +50,14 @@ struct ConsoleLinePtr
 
 	void clear();
 	bool get(int index, wchar_t& chr, CharAttr& atr);
+	int GetCellColumn(int glyph) const;
+
+	// ReadConsoleOutputEx combines both flags on a single packed glyph.
+	static bool IsCollapsedDbcsCell(WORD attr)
+	{
+		constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+		return (attr & pair) == pair;
+	}
 };
 
 class CRConData : public CRefRelease

@@ -45,6 +45,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "../common/WUser.h"
 #include "ConEmu.h"
 #include "SettingsStorage.h"
+#include "VConText.h"
+#include "RConData.h"
+#include "TermX.h"
 
 #if CE_UNIT_TEST==1
 #include "../common/MAssert.h"
@@ -631,6 +634,133 @@ public:
 	}
 };
 
+
+// ReadConsoleOutputEx packs the two console cells of a wide glyph into one
+// entry. The dialog detector sees packed indices, the renderer needs cells.
+TEST(VConText, FrameColumns)
+{
+	constexpr unsigned width = 32, fontWidth = 8;
+	constexpr WORD packed = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+	const struct
+	{
+		const wchar_t* content;
+		WORD marker;
+		unsigned frameColumn;
+	} cases[] = {
+		{L"12345678        ", packed, 17},
+		{L"\u4E2D\u6587\u6D4B\u8BD5        ", packed, 17},
+		{L"AB\u4E2D\u6587CD        ", packed, 17},
+		{L"\u4E2D\u6587\u4E2D\u6587\u4E2D\u6587\u4E2D\u6587", packed, 17},
+		// Neither half by itself nor a font width hint indicates a packed pair.
+		{L"AB\u4E2DCD", COMMON_LVB_LEADING_BYTE, 6},
+		{L"AB\u4E2DCD", COMMON_LVB_TRAILING_BYTE, 6},
+		{L"AB\u4E2DCD", 0, 6},
+	};
+	CVConLine line(false);
+	for (const auto& sample : cases)
+	{
+		SCOPED_TRACE(sample.content);
+		wchar_t text[width + 1] = {};
+		CharAttr attrs[width] = {};
+		wmemset(text, L' ', width);
+		const auto right = static_cast<unsigned>(wcslen(sample.content)) + 1;
+		ASSERT_LT(right, width);
+		text[0] = text[right] = L'\u2502';
+		wmemcpy(text + 1, sample.content, right - 1);
+		for (unsigned i = 1; i < right; ++i)
+		{
+			if (text[i] >= 0x4E00)
+			{
+				attrs[i].ConAttr = sample.marker | 7;
+				attrs[i].Flags2 = CharAttr2_DoubleSpaced;
+			}
+		}
+		SMALL_RECT frame{0, 0, static_cast<SHORT>(right), 2};
+		DWORD flags = FR_FIRSTDLGID | FR_HASBORDER;
+		line.SetDialogs(1, &frame, &flags, flags, SMALL_RECT{});
+		ASSERT_TRUE(line.ParseLine(true, width, fontWidth, 1, text, attrs, nullptr, nullptr));
+		unsigned index = 0;
+		VConTextPart *part = nullptr, *next = nullptr;
+		VConTextPart* border = nullptr;
+		while (line.GetNextPart(index, part, next))
+		{
+			// Supply fixed font metrics as VirtualConsole does before polishing.
+			for (unsigned i = 0; i < part->Length; ++i)
+				part->CharWidth[i] = (part->Attrs[i].Flags2 & CharAttr2_DoubleSpaced) ? 2 * fontWidth : fontWidth;
+			if (part->Index == right)
+			{
+				border = part;
+				EXPECT_NE(0u, part->Flags & TRF_PosFixed);
+				EXPECT_EQ(sample.frameColumn, part->Cell);
+			}
+		}
+		ASSERT_NE(nullptr, border);
+		DWORD coords[width] = {};
+		line.PolishParts(coords);
+		// The previous glyph may end a pixel early after proportional
+		// compression. Measure the frame itself and check for overlap.
+		EXPECT_EQ(sample.frameColumn * fontWidth, border->PositionX);
+		EXPECT_LE(coords[right - 1], border->PositionX);
+		if (sample.marker == packed)
+			EXPECT_EQ(border->PositionX, coords[right - 1]);
+		EXPECT_EQ((sample.frameColumn + 1) * fontWidth, coords[right]);
+	}
+}
+
+TEST(VtMouse, PackedColumns)
+{
+	// The same E at screen column 13 has three different packed indices.
+	const struct
+	{
+		const wchar_t* text;
+		SHORT index;
+		SHORT row;
+		const wchar_t* press;
+	} cases[] = {
+		{L"12345678ABCDEFGH", 12, 0, L"\033[<0;13;1M"},
+		{L"\u4E2D\u6587\u6D4B\u8BD5ABCDEFGH", 8, 1, L"\033[<0;13;2M"},
+		{L"AB\u4E2D\u6587CDABCDEFGH", 10, 2, L"\033[<0;13;3M"},
+	};
+	for (const auto& sample : cases)
+	{
+		SCOPED_TRACE(sample.text);
+		WORD attrs[16] = {};
+		for (int i = 0; sample.text[i]; ++i)
+		{
+			attrs[i] = 7;
+			if (sample.text[i] >= 0x4E00)
+				attrs[i] |= COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+		}
+		const ConsoleLinePtr line{sample.text, attrs, nullptr, 16};
+		ASSERT_EQ(L'E', sample.text[sample.index]);
+		MOUSE_EVENT_RECORD click = {};
+		click.dwMousePosition = MakeCoord(line.GetCellColumn(sample.index), sample.row);
+		click.dwButtonState = FROM_LEFT_1ST_BUTTON_PRESSED;
+		TermX term;
+		CEStr sequence;
+		const auto mode = static_cast<TermMouseMode>(tmm_VT200 | tmm_XTERM);
+		ASSERT_TRUE(term.GetSubstitute(click, mode, sequence));
+		EXPECT_STREQ(sample.press, sequence.c_str());
+	}
+}
+
+TEST(VtMouse, ColumnBounds)
+{
+	constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+	const WORD attrs[] = {pair, COMMON_LVB_LEADING_BYTE, COMMON_LVB_TRAILING_BYTE, pair, 0, 0, 0};
+	ConsoleLinePtr line{nullptr, attrs, nullptr, 7};
+	EXPECT_EQ(0, line.GetCellColumn(0));
+	EXPECT_EQ(2, line.GetCellColumn(1));
+	EXPECT_EQ(4, line.GetCellColumn(3)); // Exclude the clicked glyph and unpaired flags.
+	EXPECT_EQ(6, line.GetCellColumn(4));
+	EXPECT_EQ(6, line.GetCellColumn(5)); // Padding after the last real cell.
+	EXPECT_EQ(6, line.GetCellColumn(20));
+	line.nLen = 0;
+	EXPECT_EQ(2, line.GetCellColumn(2));
+	line.nLen = 7;
+	line.pAttr = nullptr;
+	EXPECT_EQ(2, line.GetCellColumn(2));
+}
 
 TEST_F(General, UnitMaskTests)
 {
