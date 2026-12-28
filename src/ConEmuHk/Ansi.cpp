@@ -3837,6 +3837,17 @@ void CEAnsi::WriteAnsiCode_OSC(OnWriteConsoleW_t writeConsoleW, HANDLE hConsoleO
 	//					      by a compile-time option)
 	//ESC ] 5 0 ; fn ST       Set font to fn.
 
+	// OSC 133 ; L ST (fresh line). ArgSZ is a span, not a C string.
+	// Keep the decision local. Do not send a cursor report to the shell.
+	if (Code.cchArgSZ == 5 && wcsncmp(Code.ArgSZ, L"133;L", 5) == 0)
+	{
+		CONSOLE_SCREEN_BUFFER_INFO csbi = {};
+		if (GetConsoleScreenBufferInfo(hConsoleOutput, &csbi)
+			&& csbi.dwCursorPosition.X > csbi.srWindow.Left)
+			WriteText(writeConsoleW, hConsoleOutput, L"\r\n", 2, nullptr);
+		return;
+	}
+
 	switch (*Code.ArgSZ)
 	{
 	case L'0':
