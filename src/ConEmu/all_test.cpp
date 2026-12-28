@@ -46,7 +46,8 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "ConEmu.h"
 #include "SettingsStorage.h"
 #include "VConText.h"
-#include "../common/ConsoleRead.h"
+#include "RConData.h"
+#include "TermX.h"
 
 #if CE_UNIT_TEST==1
 #include "../common/MAssert.h"
@@ -704,6 +705,61 @@ TEST(VConText, FrameColumns)
 			EXPECT_EQ(border->PositionX, coords[right - 1]);
 		EXPECT_EQ((sample.frameColumn + 1) * fontWidth, coords[right]);
 	}
+}
+
+TEST(VtMouse, PackedColumns)
+{
+	// The same E at screen column 13 has three different packed indices.
+	const struct
+	{
+		const wchar_t* text;
+		SHORT index;
+		SHORT row;
+		const wchar_t* press;
+	} cases[] = {
+		{L"12345678ABCDEFGH", 12, 0, L"\033[<0;13;1M"},
+		{L"\u4E2D\u6587\u6D4B\u8BD5ABCDEFGH", 8, 1, L"\033[<0;13;2M"},
+		{L"AB\u4E2D\u6587CDABCDEFGH", 10, 2, L"\033[<0;13;3M"},
+	};
+	for (const auto& sample : cases)
+	{
+		SCOPED_TRACE(sample.text);
+		WORD attrs[16] = {};
+		for (int i = 0; sample.text[i]; ++i)
+		{
+			attrs[i] = 7;
+			if (sample.text[i] >= 0x4E00)
+				attrs[i] |= COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+		}
+		const ConsoleLinePtr line{sample.text, attrs, nullptr, 16};
+		ASSERT_EQ(L'E', sample.text[sample.index]);
+		MOUSE_EVENT_RECORD click = {};
+		click.dwMousePosition = MakeCoord(line.GetCellColumn(sample.index), sample.row);
+		click.dwButtonState = FROM_LEFT_1ST_BUTTON_PRESSED;
+		TermX term;
+		CEStr sequence;
+		const auto mode = static_cast<TermMouseMode>(tmm_VT200 | tmm_XTERM);
+		ASSERT_TRUE(term.GetSubstitute(click, mode, sequence));
+		EXPECT_STREQ(sample.press, sequence.c_str());
+	}
+}
+
+TEST(VtMouse, ColumnBounds)
+{
+	constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+	const WORD attrs[] = {pair, COMMON_LVB_LEADING_BYTE, COMMON_LVB_TRAILING_BYTE, pair, 0, 0, 0};
+	ConsoleLinePtr line{nullptr, attrs, nullptr, 7};
+	EXPECT_EQ(0, line.GetCellColumn(0));
+	EXPECT_EQ(2, line.GetCellColumn(1));
+	EXPECT_EQ(4, line.GetCellColumn(3)); // Exclude the clicked glyph and unpaired flags.
+	EXPECT_EQ(6, line.GetCellColumn(4));
+	EXPECT_EQ(6, line.GetCellColumn(5)); // Padding after the last real cell.
+	EXPECT_EQ(6, line.GetCellColumn(20));
+	line.nLen = 0;
+	EXPECT_EQ(2, line.GetCellColumn(2));
+	line.nLen = 7;
+	line.pAttr = nullptr;
+	EXPECT_EQ(2, line.GetCellColumn(2));
 }
 
 TEST_F(General, UnitMaskTests)

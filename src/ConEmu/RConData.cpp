@@ -51,6 +51,22 @@ void ConsoleLinePtr::clear()
 	nLen = 0;
 }
 
+int ConsoleLinePtr::GetCellColumn(int glyph) const
+{
+	if (!pAttr || nLen <= 0 || glyph <= 0)
+		return glyph;
+
+	// Both coordinates are zero-based. Count only tails before this glyph.
+	const int index = std::min(glyph, nLen - 1);
+	int column = index;
+	for (int x = 0; x < index; ++x)
+	{
+		if (IsCollapsedDbcsCell(pAttr[x]))
+			++column;
+	}
+	return std::min(column, nLen - 1);
+}
+
 bool ConsoleLinePtr::get(int index, wchar_t& chr, CharAttr& atr)
 {
 	if (index < 0 || index > nLen)
