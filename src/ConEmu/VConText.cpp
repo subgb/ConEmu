@@ -38,6 +38,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "../common/wcchars.h"
 #include "../common/wcwidth.h"
+#include "../common/ConsoleRead.h"
 
 
 // Character substitues (ASCII 0..31)
@@ -430,6 +431,7 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 	const bool bEnhanceGraphics = gpSet->isEnhanceGraphics;
 	const bool bUseAlternativeFont = _bool(gpSet->isFixFarBorders);
+	unsigned collapsedCells = 0;
 
 	for (unsigned j = 0; j < TextWidth;)
 	{
@@ -441,8 +443,9 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 		VConTextPart* p = TextParts+(PartsCount++);
 
-		//TODO: DBCS cell number, it may differ from j
-		p->Init(j, j, this);
+		// The dialog map and text arrays use packed indices. Only the drawing
+		// position needs the screen columns omitted by ReadConsoleOutputEx.
+		p->Init(j, std::min(j + collapsedCells, TextWidth - 1), this);
 
 		// Process Far Dialogs to justify rectangles and frames
 		TextPartFlags dlgBorder = j ? isDialogBorderCoord(j) : TRF_None;
@@ -579,6 +582,15 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 		/* *** We shall prepare this token (default/initial widths must be set) *** */
 		_ASSERTE(j2>j);
 		p->SetLen(j2-j, FontWidth);
+
+		// Both flags on one entry mark a folded pair. A wide font alone
+		// does not imply that a console cell was removed.
+		constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+		for (unsigned x = j; x < j2; ++x)
+		{
+			if ((ConAttrLine[x].ConAttr & pair) == pair)
+				++collapsedCells;
+		}
 
 		#if 0
 		TotalLineWidth += p->TotalWidth;

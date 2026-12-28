@@ -45,6 +45,8 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "../common/WUser.h"
 #include "ConEmu.h"
 #include "SettingsStorage.h"
+#include "VConText.h"
+#include "../common/ConsoleRead.h"
 
 #if CE_UNIT_TEST==1
 #include "../common/MAssert.h"
@@ -631,6 +633,73 @@ public:
 	}
 };
 
+
+// ReadConsoleOutputEx packs the two console cells of a wide glyph into one
+// entry. The dialog detector sees packed indices, the renderer needs cells.
+TEST(VConText, FrameColumns)
+{
+	constexpr unsigned width = 32, fontWidth = 8;
+	constexpr WORD packed = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+	const struct
+	{
+		const wchar_t* content;
+		WORD marker;
+		unsigned frameColumn;
+	} cases[] = {
+		{L"12345678        ", packed, 17},
+		{L"\u4E2D\u6587\u6D4B\u8BD5        ", packed, 17},
+		{L"AB\u4E2D\u6587CD        ", packed, 17},
+		{L"\u4E2D\u6587\u4E2D\u6587\u4E2D\u6587\u4E2D\u6587", packed, 17},
+		// Neither half by itself nor a font width hint indicates a packed pair.
+		{L"AB\u4E2DCD", COMMON_LVB_LEADING_BYTE, 6},
+		{L"AB\u4E2DCD", COMMON_LVB_TRAILING_BYTE, 6},
+		{L"AB\u4E2DCD", 0, 6},
+	};
+	CVConLine line(false);
+	for (const auto& sample : cases)
+	{
+		SCOPED_TRACE(sample.content);
+		wchar_t text[width + 1] = {};
+		CharAttr attrs[width] = {};
+		wmemset(text, L' ', width);
+		const auto right = static_cast<unsigned>(wcslen(sample.content)) + 1;
+		ASSERT_LT(right, width);
+		text[0] = text[right] = L'\u2502';
+		wmemcpy(text + 1, sample.content, right - 1);
+		for (unsigned i = 1; i < right; ++i)
+		{
+			if (text[i] >= 0x4E00)
+			{
+				attrs[i].ConAttr = sample.marker | 7;
+				attrs[i].Flags2 = CharAttr2_DoubleSpaced;
+			}
+		}
+		SMALL_RECT frame{0, 0, static_cast<SHORT>(right), 2};
+		DWORD flags = FR_FIRSTDLGID | FR_HASBORDER;
+		line.SetDialogs(1, &frame, &flags, flags, SMALL_RECT{});
+		ASSERT_TRUE(line.ParseLine(true, width, fontWidth, 1, text, attrs, nullptr, nullptr));
+		unsigned index = 0;
+		VConTextPart *part = nullptr, *next = nullptr;
+		bool found = false;
+		while (line.GetNextPart(index, part, next))
+		{
+			// Supply fixed font metrics as VirtualConsole does before polishing.
+			for (unsigned i = 0; i < part->Length; ++i)
+				part->CharWidth[i] = (part->Attrs[i].Flags2 & CharAttr2_DoubleSpaced) ? 2 * fontWidth : fontWidth;
+			if (part->Index == right)
+			{
+				found = true;
+				EXPECT_NE(0u, part->Flags & TRF_PosFixed);
+				EXPECT_EQ(sample.frameColumn, part->Cell);
+			}
+		}
+		ASSERT_TRUE(found);
+		DWORD coords[width] = {};
+		line.PolishParts(coords);
+		EXPECT_EQ(sample.frameColumn * fontWidth, coords[right - 1]);
+		EXPECT_EQ((sample.frameColumn + 1) * fontWidth, coords[right]);
+	}
+}
 
 TEST_F(General, UnitMaskTests)
 {
