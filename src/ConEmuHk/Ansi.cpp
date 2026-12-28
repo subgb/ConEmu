@@ -2869,6 +2869,7 @@ CSI P s @			Insert P s (Blank) Character(s) (default = 1) (ICH)
 	case L'E': // Moves cursor to beginning of the line n (default 1) lines down.
 	case L'F': // Moves cursor to beginning of the line n (default 1) lines up.
 	case L'G': // Moves the cursor to column n.
+	case L'Z': // Cursor backward tabulation (CBT)
 	case L'd': // Moves the cursor to line n.
 		// Change cursor position
 		if (GetConsoleScreenBufferInfoCached(hConsoleOutput, &csbi))
@@ -2967,6 +2968,18 @@ CSI P s @			Insert P s (Blank) Character(s) (default = 1) (ICH)
 				// Moves the cursor to column n.
 				set_x(Direction::kAbsolute, (Code.ArgC > 0) ? (Code.ArgV[0] - 1) : 0);
 				break;
+			case L'Z':
+			{
+				// CBT uses the same fixed stops as HT in ExtWriteText. A stop
+				// at the cursor itself does not count when moving backwards.
+				if (Code.PvtLen || Code.ArgC > 1)
+					return;
+				constexpr int tabWidth = 8;
+				const int count = (Code.ArgC && Code.ArgV[0] > 0) ? Code.ArgV[0] : 1;
+				const int stopsToLeft = (cur.X + tabWidth - 1) / tabWidth;
+				set_x(Direction::kAbsolute, std::max(0, stopsToLeft - count) * tabWidth);
+				break;
+			}
 			case L'd':
 				// Moves the cursor to line n (almost the same as 'H', but leave X unchanged).
 				set_y(Direction::kAbsolute, (Code.ArgC > 0) ? (Code.ArgV[0] - 1) : 0);
@@ -2991,7 +3004,7 @@ CSI P s @			Insert P s (Blank) Character(s) (default = 1) (ICH)
 
 			if (gbIsVimProcess)
 				gbIsVimAnsi = true;
-		} // case 'H', 'f', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'd'
+		} // case 'H', 'f', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'Z', 'd'
 		break;
 
 	case L'J': // Clears part of the screen
