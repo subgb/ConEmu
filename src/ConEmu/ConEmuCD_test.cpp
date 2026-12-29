@@ -330,6 +330,54 @@ TEST_F(ResizeColors, ReverseVideoAfterDelete)
 	}
 }
 
+TEST_F(ResizeColors, RepeatedOutputAcrossWrap)
+{
+	// Two identical commands. Only the second result moves with the cursor.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	constexpr WORD reverse = 0x07 | COMMON_LVB_REVERSE_VIDEO;
+	const wchar_t command[] = LR"(root@kr4:~# printf '\033[0mA\033[7m<\033[0m\033[120P\033[0m\r\nB\033[7m<\033[0mX\b\033[120P\033[0m\r\n')";
+	for (SHORT y = 5; y <= 8; y += 3)
+	{
+		Write(0, y, 0x07, command);
+		Write(0, y + 1, 0x07, L"A");
+		Write(1, y + 1, reverse, L"<");
+		Write(0, y + 2, 0x07, L"B");
+		Write(1, y + 2, reverse, L"<");
+	}
+	Write(0, 11, 0x07, L"root@kr4:~# ");
+
+	// Test a large jump and single-column steps across the exact wrap.
+	const SHORT widths[] = {98, 150, 104, 103, 102, 103, 104};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		// Older hosts may leave both commands on a single row.
+		const int stride = (info.dwCursorPosition.Y - 5) / 2;
+		ASSERT_TRUE(stride == 3 || stride == 4);
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		for (int group = 1; group <= 2; ++group)
+		{
+			for (int i = 0; i < 2; ++i)
+			{
+				const SHORT y = static_cast<SHORT>(5 + group * stride - 2 + i);
+				WORD attrs[150] = {};
+				DWORD n = 0;
+				ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+				ASSERT_EQ(static_cast<DWORD>(width), n);
+				EXPECT_EQ(reverse, attrs[1]);
+				for (int x = 2; x < width; ++x)
+					ASSERT_EQ(0x07, attrs[x]) << "group=" << group << " row=" << y << " x=" << x;
+			}
+		}
+	}
+}
+
 TEST_F(ResizeColors, PreserveConcurrentRepaint)
 {
 	ResizeColorSnapshot snapshot;

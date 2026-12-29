@@ -62,19 +62,46 @@ public:
 			&& colors_->flushCounter == counter_ && resized.resize(count);
 		auto* const src = remap ? reinterpret_cast<AnnotationInfo*>(colors_ + 1) : nullptr;
 
-		// A resize may move the viewport or scroll text above the prompt.
-		const int shift = after.dwCursorPosition.Y - before_.dwCursorPosition.Y;
-		for (int y = 0; y < Height(after); ++y)
+		// Anchor at the cursor. Each line that wraps or joins can change
+		// the row offset for the text above it.
+		const int cursorY = after.dwCursorPosition.Y - after.srWindow.Top;
+		const int oldCursorY = before_.dwCursorPosition.Y - before_.srWindow.Top;
+		int y = Height(after) - 1, oldY = oldCursorY + (y - cursorY);
+
+		// Reflow preserves a logical line as contiguous cells in both grids.
+		// Move past it only if the cells match back to a shared line start.
+		int budget = count; // bound retries on repeated or repainted text
+		const auto skipReflow = [&](int oldPos, int pos)
 		{
-			const int bufferY = after.srWindow.Top + y;
-			const int oldY = bufferY - shift - before_.srWindow.Top;
-			if (oldY < 0 || oldY >= Height(before_))
+			do
+			{
+				if (!oldPos || !pos || !budget)
+					return;
+				--budget;
+				if (memcmp(&oldCells_[--oldPos], &current[--pos], sizeof(CHAR_INFO)) != 0)
+					return;
+			} while (oldPos % oldWidth || pos % width);
+			oldY = oldPos / oldWidth;
+			y = pos / width;
+		};
+
+		for (; y >= 0 && oldY >= 0; --y, --oldY)
+		{
+			if (oldY >= Height(before_))
 				continue;
+			const int bufferY = after.srWindow.Top + y;
 			const auto* oldRow = &oldCells_[oldY * oldWidth];
 			const auto* row = &current[y * width];
 			const int end = TextEnd(row, width);
-			if (end != TextEnd(oldRow, oldWidth) || memcmp(row, oldRow, end * sizeof(CHAR_INFO)) != 0)
-				continue; // text wrapped, changed or was repainted
+			const int oldEnd = TextEnd(oldRow, oldWidth);
+			if (end != oldEnd)
+			{
+				if (y <= cursorY && width != oldWidth)
+					skipReflow(oldY * oldWidth + oldEnd, y * width + end);
+				continue;
+			}
+			if (memcmp(row, oldRow, end * sizeof(CHAR_INFO)) != 0)
+				continue;
 
 			if (remap)
 				memcpy(&resized[y * width], src + oldY * oldWidth, overlap * sizeof(AnnotationInfo));
