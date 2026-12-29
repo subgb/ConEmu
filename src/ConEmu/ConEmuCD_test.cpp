@@ -34,11 +34,13 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "../common/defines.h"
 #include "../common/CmdLine.h"
 #include "../common/ConEmuCheck.h"
+#include "../common/WConsole.h"
 #include "../common/MHandle.h"
 #include "../common/MModule.h"
 #include "../common/MToolHelp.h"
 #include "../ConEmuCD/ExitCodes.h"
 #include "../ConEmuCD/ExportedFunctions.h"
+#include "../ConEmuCD/ResizeColors.h"
 
 #include "../UnitTests/gtest.h"
 
@@ -148,6 +150,368 @@ private:
 	//bool changed = false;
 };
 
+
+// Use a private screen buffer. Do not resize or recolor the user's terminal.
+class ResizeColors : public testing::Test
+{
+protected:
+	ConsoleOutputCapture capture;
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	struct
+	{
+		AnnotationHeader header{sizeof(AnnotationHeader), 80 * 16, 0, 1};
+		AnnotationInfo cells[80 * 16]{};
+	} map;
+
+	void Resize(SHORT width, SHORT height = 16)
+	{
+		SMALL_RECT initialRect{0, 0, 59, 11};
+		ASSERT_TRUE(SetConsoleWindowInfo(out, TRUE, &initialRect));
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, height}));
+		SMALL_RECT full{0, 0, static_cast<SHORT>(width - 1), static_cast<SHORT>(height - 1)};
+		ASSERT_TRUE(SetConsoleWindowInfo(out, TRUE, &full));
+	}
+
+	void Write(SHORT x, SHORT y, WORD attr, const wchar_t* text)
+	{
+		ASSERT_TRUE(SetConsoleCursorPosition(out, COORD{x, y}));
+		ASSERT_TRUE(SetConsoleTextAttribute(out, attr));
+		DWORD written = 0;
+		ASSERT_TRUE(WriteConsoleW(out, text, static_cast<DWORD>(wcslen(text)), &written, nullptr));
+	}
+
+	void SetUp() override
+	{
+		Resize(80);
+		DWORD filled = 0;
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 80 * 16, COORD{}, &filled));
+		Write(2, 1, 0x70, L"|12345678        |");
+		Write(2, 2, 0x70, L"|\u4e2d\u6587\u6d4b\u8bd5        |");
+		Write(0, 3, 0x07, L"12345678");
+		Write(8, 3, 0x17, L"    ");
+		Write(0, 4, 0x07, L"prompt ");
+		for (int x = 8; x < 12; ++x)
+		{
+			auto& cell = map.cells[3 * 80 + x];
+			cell.bk_valid = TRUE;
+			cell.bk_color = RGB(40, 120, 200);
+		}
+	}
+
+	void Save(ResizeColorSnapshot& snapshot)
+	{
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Capture(out, info, &map.header);
+	}
+
+	WORD Color(SHORT x, SHORT y)
+	{
+		WORD attr = 0;
+		DWORD read = 0;
+		EXPECT_TRUE(ReadConsoleOutputAttribute(out, &attr, 1, COORD{x, y}, &read));
+		EXPECT_EQ(1u, read);
+		return LOBYTE(attr);
+	}
+};
+
+TEST_F(ResizeColors, ShrinkGrowAndChangeHeight)
+{
+	const COORD sizes[] = {{64, 16}, {80, 16}, {80, 14}, {80, 16}};
+	for (const auto size : sizes)
+	{
+		ResizeColorSnapshot snapshot;
+		Save(snapshot);
+		Resize(size.X, size.Y);
+		snapshot.Restore(out, size);
+		for (SHORT y = 1; y <= 2; ++y)
+		{
+			EXPECT_EQ(0x70, Color(2, y));
+			EXPECT_EQ(0x07, Color(20, y));
+			EXPECT_EQ(0x07, Color(size.X - 1, y));
+		}
+		for (SHORT x = 7; x <= 12; ++x)
+		{
+			const bool blue = x >= 8 && x < 12;
+			EXPECT_EQ(blue ? 0x17 : 0x07, Color(x, 3));
+			const auto& cell = map.cells[3 * size.X + x];
+			EXPECT_EQ(blue, cell.bk_valid != 0);
+			if (blue)
+				EXPECT_EQ(RGB(40, 120, 200), static_cast<DWORD>(cell.bk_color));
+		}
+		EXPECT_EQ(0x07, Color(size.X - 1, 3));
+	}
+}
+
+TEST_F(ResizeColors, ScrollbackAndTrailingSpaces)
+{
+	// ConEmu's normal scrollback mode need not have a visible annotation
+	// grid. Reproduce both conhost fills even on versions that preserve them.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{120, 1000}));
+	Write(2, 1, 0x70, L"|12345678        |");
+	Write(20, 1, 0x07, L" ");
+	Write(8, 3, 0x17, L"    ");
+	Write(0, 4, 0x07, L"prompt ");
+	DWORD written = 0;
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 100, COORD{20, 1}, &written));
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 108, COORD{12, 3}, &written));
+	const SHORT widths[] = {96, 150};
+	for (const SHORT width : widths)
+	{
+		ResizeColorSnapshot snapshot;
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ASSERT_LT(info.srWindow.Bottom, info.dwSize.Y - 1);
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, width - 20, COORD{20, 1}, &written));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, width - 8, COORD{8, 3}, &written));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		for (SHORT x = 0; x < width; ++x)
+		{
+			EXPECT_EQ(x >= 2 && x < 20 ? 0x70 : 0x07, Color(x, 1));
+			EXPECT_EQ(x >= 8 && x < 12 ? 0x17 : 0x07, Color(x, 3));
+		}
+		CONSOLE_SCREEN_BUFFER_INFO updated = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &updated));
+		EXPECT_EQ(info.dwCursorPosition.X, updated.dwCursorPosition.X);
+		EXPECT_EQ(info.dwCursorPosition.Y, updated.dwCursorPosition.Y);
+	}
+}
+
+TEST_F(ResizeColors, ReverseVideoAfterDelete)
+{
+	// SGR 7 leaves a high-bit flag on '<', not a different palette index.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	constexpr WORD reverse = 0x07 | COMMON_LVB_REVERSE_VIDEO;
+	constexpr WORD underline = 0x07 | COMMON_LVB_UNDERSCORE;
+	if (SetConsoleMode(out, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+	{
+		Write(0, 5, 0x07, L"\x1b[0mA\x1b[7m<\x1b[0m\x1b[120P\x1b[0m\r\n"
+			L"B\x1b[7m<\x1b[0mX\b\x1b[120P\x1b[0m\r\n");
+	}
+	else
+	{
+		// Same post-DCH cells on older systems without native VT output.
+		Write(0, 5, 0x07, L"A");
+		Write(1, 5, reverse, L"<");
+		Write(0, 6, 0x07, L"B");
+		Write(1, 6, reverse, L"<");
+	}
+	Write(0, 7, 0x07, L"C");
+	Write(1, 7, underline, L"<");
+	Write(6, 7, reverse, L"   ");
+	Write(0, 8, 0x07, L"prompt ");
+	const SHORT widths[] = {96, 170, 150};
+	for (const SHORT width : widths)
+	{
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		// Force conhost's fill even on systems where reflow kept the attributes.
+		DWORD n = 0;
+		for (SHORT y = 5; y <= 7; ++y)
+			ASSERT_TRUE(FillConsoleOutputAttribute(out, y == 7 ? underline : reverse, width - 2, COORD{2, y}, &n));
+
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		for (SHORT y = 5; y <= 7; ++y)
+		{
+			WORD attrs[170] = {};
+			ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+			ASSERT_EQ(static_cast<DWORD>(width), n);
+			EXPECT_EQ(y == 7 ? underline : reverse, attrs[1]);
+			for (int x = 2; x < width; ++x)
+				ASSERT_EQ(y == 7 && x >= 6 && x < 9 ? reverse : 0x07, attrs[x]) << "row=" << y << " x=" << x;
+		}
+	}
+}
+
+TEST_F(ResizeColors, RepeatedOutputAcrossWrap)
+{
+	// Two identical commands. Only the second result moves with the cursor.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	constexpr WORD reverse = 0x07 | COMMON_LVB_REVERSE_VIDEO;
+	const wchar_t command[] = LR"(root@kr4:~# printf '\033[0mA\033[7m<\033[0m\033[120P\033[0m\r\nB\033[7m<\033[0mX\b\033[120P\033[0m\r\n')";
+	for (SHORT y = 5; y <= 8; y += 3)
+	{
+		Write(0, y, 0x07, command);
+		Write(0, y + 1, 0x07, L"A");
+		Write(1, y + 1, reverse, L"<");
+		Write(0, y + 2, 0x07, L"B");
+		Write(1, y + 2, reverse, L"<");
+	}
+	Write(0, 11, 0x07, L"root@kr4:~# ");
+
+	// Test a large jump and single-column steps across the exact wrap.
+	const SHORT widths[] = {98, 150, 104, 103, 102, 103, 104};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		// Older hosts may leave both commands on a single row.
+		const int stride = (info.dwCursorPosition.Y - 5) / 2;
+		ASSERT_TRUE(stride == 3 || stride == 4);
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		for (int group = 1; group <= 2; ++group)
+		{
+			for (int i = 0; i < 2; ++i)
+			{
+				const SHORT y = static_cast<SHORT>(5 + group * stride - 2 + i);
+				WORD attrs[150] = {};
+				DWORD n = 0;
+				ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+				ASSERT_EQ(static_cast<DWORD>(width), n);
+				EXPECT_EQ(reverse, attrs[1]);
+				for (int x = 2; x < width; ++x)
+					ASSERT_EQ(0x07, attrs[x]) << "group=" << group << " row=" << y << " x=" << x;
+			}
+		}
+	}
+}
+
+TEST_F(ResizeColors, WrappedLineBackground)
+{
+	// The same 98 cells with no padding, four colored spaces or a full
+	// background to the margin. Conhost can turn all three into a solid fill.
+	const wchar_t line[] = L"12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678";
+	constexpr int length = _countof(line) - 1;
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	DWORD n = 0;
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 150 * 3, COORD{0, 5}, &n));
+	for (SHORT y = 5; y < 8; ++y)
+		Write(0, y, 0x70, line);
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 4, COORD{length, 6}, &n));
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 150 - length, COORD{length, 7}, &n));
+	Write(0, 8, 0x07, L"prompt ");
+
+	const SHORT widths[] = {84, 83, 84, 150};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		if (width < length && info.dwCursorPosition.Y == 8)
+			return; // host does not reflow
+		const int rows = width < length ? 2 : 1;
+		ASSERT_EQ(5 + 3 * rows, info.dwCursorPosition.Y);
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		const int end = length % width;
+		const int limits[] = {end, end + 4, width};
+		for (int i = 0; i < 3; ++i)
+		{
+			const SHORT y = static_cast<SHORT>(5 + (i + 1) * rows - 1);
+			WORD attrs[150] = {};
+			ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+			ASSERT_EQ(static_cast<DWORD>(width), n);
+			for (int x = 0; x < width; ++x)
+				ASSERT_EQ(x < limits[i] ? 0x70 : 0x07, attrs[x]) << "row=" << y << " x=" << x;
+		}
+	}
+}
+
+TEST_F(ResizeColors, ExactWrapBackground)
+{
+	// A line exactly as wide as the buffer can have an empty continuation.
+	// Crossing that boundary must not paint the blank row or the next tail.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	Write(0, 5, 0x70, std::wstring(98, L'X').c_str());
+	Write(0, 6, 0x07, L"prompt ");
+	const SHORT widths[] = {99, 98, 97, 84, 98, 99, 150};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		if (width < 98 && info.dwCursorPosition.Y == 6)
+			return; // host does not reflow
+		const SHORT y = info.dwCursorPosition.Y - 1;
+		const int end = 98 - (y - 5) * width;
+		for (SHORT x = 0; x < width; ++x)
+			ASSERT_EQ(x < end ? 0x70 : 0x07, Color(x, y)) << "row=" << y << " x=" << x;
+	}
+}
+
+TEST_F(ResizeColors, PreserveWrappedRepaint)
+{
+	// Model the two layouts directly, independent of the host's reflow mode.
+	DWORD n = 0;
+	for (SHORT y = 5; y <= 8; ++y)
+	{
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L'X', 72, COORD{0, y}, &n));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 72, COORD{0, y}, &n));
+	}
+	Write(72, 7, 0x70, L"    ");
+	Write(0, 9, 0x07, L"prompt ");
+	ResizeColorSnapshot snapshot;
+	Save(snapshot);
+	Resize(64);
+	for (SHORT y = 5; y <= 11; y += 2)
+	{
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L'X', 72, COORD{0, y}, &n));
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L' ', 56, COORD{8, static_cast<SHORT>(y + 1)}, &n));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 128, COORD{0, y}, &n));
+	}
+	// Changed prefix, partial repaint, correct native tail and a real spill.
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 52, COORD{12, 10}, &n));
+	Write(23, 8, 0x17, L" ");
+	Write(0, 5, 0x70, L"Y");
+	Write(0, 13, 0x07, L"prompt ");
+	snapshot.Restore(out, COORD{64, 16});
+	for (SHORT x = 0; x < 64; ++x)
+	{
+		EXPECT_EQ(0x70, Color(x, 6));
+		EXPECT_EQ(x == 23 ? 0x17 : 0x70, Color(x, 8));
+		EXPECT_EQ(x < 12 ? 0x70 : 0x07, Color(x, 10));
+		EXPECT_EQ(x < 8 ? 0x70 : 0x07, Color(x, 12));
+	}
+}
+
+TEST_F(ResizeColors, PreserveConcurrentRepaint)
+{
+	ResizeColorSnapshot snapshot;
+	Save(snapshot);
+	Resize(64);
+	Write(0, 1, 0x27, L"changed row");
+	Write(15, 3, 0x47, L"   ");
+	++map.header.flushCounter;
+	map.cells[3 * 64 + 8].bk_color = RGB(8, 9, 10);
+	snapshot.Restore(out, COORD{64, 16});
+	EXPECT_EQ(0x27, Color(3, 1));
+	EXPECT_EQ(0x47, Color(16, 3));
+	EXPECT_EQ(2u, map.header.flushCounter);
+	EXPECT_EQ(RGB(8, 9, 10), static_cast<DWORD>(map.cells[3 * 64 + 8].bk_color));
+}
+
+TEST_F(ResizeColors, LockedAnnotationGrid)
+{
+	ResizeColorSnapshot snapshot;
+	Save(snapshot);
+	Resize(64);
+	map.header.locked = TRUE;
+	snapshot.Restore(out, COORD{64, 16});
+	EXPECT_EQ(TRUE, map.header.locked);
+	EXPECT_EQ(1u, map.header.flushCounter);
+	EXPECT_EQ(0x17, Color(9, 3));
+	EXPECT_EQ(0x07, Color(20, 1));
+}
 
 class ServerDllTest : public testing::Test
 {

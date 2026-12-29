@@ -45,6 +45,9 @@
     <ClInclude Include="ConEmuCD\ConEmuSrv.h">
       <Filter>Server</Filter>
     </ClInclude>
+    <ClInclude Include="ConEmuCD\ResizeColors.h">
+      <Filter>Server</Filter>
+    </ClInclude>
     <ClInclude Include="ConEmuCD\ConProcess.h">
       <Filter>Headers</Filter>
     </ClInclude>

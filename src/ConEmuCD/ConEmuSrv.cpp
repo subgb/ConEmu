@@ -39,6 +39,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "ConsoleMain.h"
 #include "ConEmuSrv.h"
+#include "ResizeColors.h"
 #include "LogFunction.h"
 #include "InjectRemote.h"
 #include "InputLogger.h"
@@ -4622,6 +4623,8 @@ bool WorkerServer::SetConsoleSize(USHORT BufferHeight, COORD crNewSize, SMALL_RE
 		return FALSE;
 	}
 
+	MFileMapping<AnnotationHeader> resizeMap;
+	ResizeColorSnapshot resizeColors;
 	BOOL lbRc = TRUE;
 
 	if (!AdaptConsoleFontSize(crNewSize))
@@ -4654,6 +4657,23 @@ bool WorkerServer::SetConsoleSize(USHORT BufferHeight, COORD crNewSize, SMALL_RE
 	}
 
 	// The resize itself
+	// Take the snapshot after font negotiation, immediately before either
+	// resize path. Keep the server's normal read-only mapping unchanged.
+	if (IsWin10() && (csbi.dwSize.X != crNewSize.X || ResizeColorSnapshot::Height(csbi) != crNewSize.Y))
+	{
+		AnnotationHeader* colors = nullptr;
+		if (pColorerMapping && gState.conemuWndDC_ && csbi.srWindow.Bottom == csbi.dwSize.Y - 1)
+		{
+			const int cells = std::max(ResizeColorSnapshot::CellCount(csbi), crNewSize.X * crNewSize.Y);
+			if (cells > 0 && cells <= ResizeColorSnapshot::MaxCells)
+			{
+				resizeMap.InitName(AnnotationShareName, static_cast<DWORD>(sizeof(AnnotationInfo)), LODWORD(gState.conemuWndDC_));
+				colors = resizeMap.Open(true, static_cast<int>(sizeof(AnnotationHeader) + cells * sizeof(AnnotationInfo)));
+			}
+		}
+		resizeColors.Capture(ghConOut, csbi, colors);
+	}
+
 	if (BufferHeight == 0)
 	{
 		// No buffer in the console
@@ -4664,6 +4684,9 @@ bool WorkerServer::SetConsoleSize(USHORT BufferHeight, COORD crNewSize, SMALL_RE
 		// Начался ресайз для BufferHeight
 		lbRc = ApplyConsoleSizeBuffer(gnBufferHeight, crNewSize, csbi, dwErr, bForceWriteLog);
 	}
+
+	if (lbRc)
+		resizeColors.Restore(ghConOut, crNewSize);
 
 #ifdef _DEBUG
 	DEBUGSTRSIZE(lbRc ? L"SetConsoleSize: FINISHED" : L"SetConsoleSize: !!! FAILED !!!\n");

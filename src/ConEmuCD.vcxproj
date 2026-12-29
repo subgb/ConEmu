@@ -288,6 +288,7 @@
     <ClInclude Include="ConEmuCD\ConData.h" />
     <ClInclude Include="ConEmuCD\ConEmuCmd.h" />
     <ClInclude Include="ConEmuCD\ConEmuSrv.h" />
+    <ClInclude Include="ConEmuCD\ResizeColors.h" />
     <ClInclude Include="ConEmuCD\ConProcess.h" />
     <ClInclude Include="ConEmuCD\ConsoleArgs.h" />
     <ClInclude Include="ConEmuCD\ConsoleHelp.h" />
