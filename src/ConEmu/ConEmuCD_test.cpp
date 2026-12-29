@@ -378,6 +378,112 @@ TEST_F(ResizeColors, RepeatedOutputAcrossWrap)
 	}
 }
 
+TEST_F(ResizeColors, WrappedLineBackground)
+{
+	// The same 98 cells with no padding, four colored spaces or a full
+	// background to the margin. Conhost can turn all three into a solid fill.
+	const wchar_t line[] = L"12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678,12345678";
+	constexpr int length = _countof(line) - 1;
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	DWORD n = 0;
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 150 * 3, COORD{0, 5}, &n));
+	for (SHORT y = 5; y < 8; ++y)
+		Write(0, y, 0x70, line);
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 4, COORD{length, 6}, &n));
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 150 - length, COORD{length, 7}, &n));
+	Write(0, 8, 0x07, L"prompt ");
+
+	const SHORT widths[] = {84, 83, 84, 150};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		if (width < length && info.dwCursorPosition.Y == 8)
+			return; // host does not reflow
+		const int rows = width < length ? 2 : 1;
+		ASSERT_EQ(5 + 3 * rows, info.dwCursorPosition.Y);
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		const int end = length % width;
+		const int limits[] = {end, end + 4, width};
+		for (int i = 0; i < 3; ++i)
+		{
+			const SHORT y = static_cast<SHORT>(5 + (i + 1) * rows - 1);
+			WORD attrs[150] = {};
+			ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+			ASSERT_EQ(static_cast<DWORD>(width), n);
+			for (int x = 0; x < width; ++x)
+				ASSERT_EQ(x < limits[i] ? 0x70 : 0x07, attrs[x]) << "row=" << y << " x=" << x;
+		}
+	}
+}
+
+TEST_F(ResizeColors, ExactWrapBackground)
+{
+	// A line exactly as wide as the buffer can have an empty continuation.
+	// Crossing that boundary must not paint the blank row or the next tail.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	Write(0, 5, 0x70, std::wstring(98, L'X').c_str());
+	Write(0, 6, 0x07, L"prompt ");
+	const SHORT widths[] = {99, 98, 97, 84, 98, 99, 150};
+	for (const SHORT width : widths)
+	{
+		SCOPED_TRACE(width);
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		if (width < 98 && info.dwCursorPosition.Y == 6)
+			return; // host does not reflow
+		const SHORT y = info.dwCursorPosition.Y - 1;
+		const int end = 98 - (y - 5) * width;
+		for (SHORT x = 0; x < width; ++x)
+			ASSERT_EQ(x < end ? 0x70 : 0x07, Color(x, y)) << "row=" << y << " x=" << x;
+	}
+}
+
+TEST_F(ResizeColors, PreserveWrappedRepaint)
+{
+	// Model the two layouts directly, independent of the host's reflow mode.
+	DWORD n = 0;
+	for (SHORT y = 5; y <= 8; ++y)
+	{
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L'X', 72, COORD{0, y}, &n));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 72, COORD{0, y}, &n));
+	}
+	Write(72, 7, 0x70, L"    ");
+	Write(0, 9, 0x07, L"prompt ");
+	ResizeColorSnapshot snapshot;
+	Save(snapshot);
+	Resize(64);
+	for (SHORT y = 5; y <= 11; y += 2)
+	{
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L'X', 72, COORD{0, y}, &n));
+		ASSERT_TRUE(FillConsoleOutputCharacterW(out, L' ', 56, COORD{8, static_cast<SHORT>(y + 1)}, &n));
+		ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x70, 128, COORD{0, y}, &n));
+	}
+	// Changed prefix, partial repaint, correct native tail and a real spill.
+	ASSERT_TRUE(FillConsoleOutputAttribute(out, 0x07, 52, COORD{12, 10}, &n));
+	Write(23, 8, 0x17, L" ");
+	Write(0, 5, 0x70, L"Y");
+	Write(0, 13, 0x07, L"prompt ");
+	snapshot.Restore(out, COORD{64, 16});
+	for (SHORT x = 0; x < 64; ++x)
+	{
+		EXPECT_EQ(0x70, Color(x, 6));
+		EXPECT_EQ(x == 23 ? 0x17 : 0x70, Color(x, 8));
+		EXPECT_EQ(x < 12 ? 0x70 : 0x07, Color(x, 10));
+		EXPECT_EQ(x < 8 ? 0x70 : 0x07, Color(x, 12));
+	}
+}
+
 TEST_F(ResizeColors, PreserveConcurrentRepaint)
 {
 	ResizeColorSnapshot snapshot;

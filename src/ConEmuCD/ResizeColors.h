@@ -71,18 +71,19 @@ public:
 		// Reflow preserves a logical line as contiguous cells in both grids.
 		// Move past it only if the cells match back to a shared line start.
 		int budget = count; // bound retries on repeated or repainted text
-		const auto skipReflow = [&](int oldPos, int pos)
+		const auto matchReflow = [&](int oldPos, int pos)
 		{
 			do
 			{
 				if (!oldPos || !pos || !budget)
-					return;
+					return false;
 				--budget;
 				if (memcmp(&oldCells_[--oldPos], &current[--pos], sizeof(CHAR_INFO)) != 0)
-					return;
+					return false;
 			} while (oldPos % oldWidth || pos % width);
 			oldY = oldPos / oldWidth;
 			y = pos / width;
+			return true;
 		};
 
 		for (; y >= 0 && oldY >= 0; --y, --oldY)
@@ -94,19 +95,21 @@ public:
 			const auto* row = &current[y * width];
 			const int end = TextEnd(row, width);
 			const int oldEnd = TextEnd(oldRow, oldWidth);
-			if (end != oldEnd)
+			if (end == oldEnd)
 			{
-				if (y <= cursorY && width != oldWidth)
-					skipReflow(oldY * oldWidth + oldEnd, y * width + end);
+				if (memcmp(row, oldRow, end * sizeof(CHAR_INFO)) != 0)
+					continue;
+				if (remap)
+					memcpy(&resized[y * width], src + oldY * oldWidth, overlap * sizeof(AnnotationInfo));
+			}
+			else if (y > cursorY || width == oldWidth || !matchReflow(oldY * oldWidth + oldEnd, y * width + end))
+			{
 				continue;
 			}
-			if (memcmp(row, oldRow, end * sizeof(CHAR_INFO)) != 0)
-				continue;
 
-			if (remap)
-				memcpy(&resized[y * width], src + oldY * oldWidth, overlap * sizeof(AnnotationInfo));
-
-			if (!end || end >= overlap)
+			// After a wrap or join the final fragments may have different
+			// lengths. Align their trailing spaces relative to the last glyph.
+			if (!end || end == width || oldEnd == oldWidth)
 				continue;
 			// Inverse and underline survive in the high byte even when
 			// both palette indices are identical to the default text.
@@ -121,7 +124,7 @@ public:
 					last = -1;
 					break;
 				}
-				const WORD saved = oldRow[std::min(x, oldWidth - 1)].Attributes;
+				const WORD saved = oldRow[std::min(oldEnd + (x - end), oldWidth - 1)].Attributes;
 				attributes[x] = static_cast<WORD>((row[x].Attributes & ~styleMask) | (saved & styleMask));
 				if (attributes[x] != row[x].Attributes)
 				{
