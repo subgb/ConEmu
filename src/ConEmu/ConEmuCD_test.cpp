@@ -34,6 +34,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "../common/defines.h"
 #include "../common/CmdLine.h"
 #include "../common/ConEmuCheck.h"
+#include "../common/WConsole.h"
 #include "../common/MHandle.h"
 #include "../common/MModule.h"
 #include "../common/MToolHelp.h"
@@ -276,6 +277,56 @@ TEST_F(ResizeColors, ScrollbackAndTrailingSpaces)
 		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &updated));
 		EXPECT_EQ(info.dwCursorPosition.X, updated.dwCursorPosition.X);
 		EXPECT_EQ(info.dwCursorPosition.Y, updated.dwCursorPosition.Y);
+	}
+}
+
+TEST_F(ResizeColors, ReverseVideoAfterDelete)
+{
+	// SGR 7 leaves a high-bit flag on '<', not a different palette index.
+	ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{150, 1000}));
+	constexpr WORD reverse = 0x07 | COMMON_LVB_REVERSE_VIDEO;
+	constexpr WORD underline = 0x07 | COMMON_LVB_UNDERSCORE;
+	if (SetConsoleMode(out, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+	{
+		Write(0, 5, 0x07, L"\x1b[0mA\x1b[7m<\x1b[0m\x1b[120P\x1b[0m\r\n"
+			L"B\x1b[7m<\x1b[0mX\b\x1b[120P\x1b[0m\r\n");
+	}
+	else
+	{
+		// Same post-DCH cells on older systems without native VT output.
+		Write(0, 5, 0x07, L"A");
+		Write(1, 5, reverse, L"<");
+		Write(0, 6, 0x07, L"B");
+		Write(1, 6, reverse, L"<");
+	}
+	Write(0, 7, 0x07, L"C");
+	Write(1, 7, underline, L"<");
+	Write(6, 7, reverse, L"   ");
+	Write(0, 8, 0x07, L"prompt ");
+	const SHORT widths[] = {96, 170, 150};
+	for (const SHORT width : widths)
+	{
+		CONSOLE_SCREEN_BUFFER_INFO info = {};
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		ResizeColorSnapshot snapshot;
+		snapshot.Capture(out, info);
+		ASSERT_TRUE(SetConsoleScreenBufferSize(out, COORD{width, 1000}));
+		// Force conhost's fill even on systems where reflow kept the attributes.
+		DWORD n = 0;
+		for (SHORT y = 5; y <= 7; ++y)
+			ASSERT_TRUE(FillConsoleOutputAttribute(out, y == 7 ? underline : reverse, width - 2, COORD{2, y}, &n));
+
+		ASSERT_TRUE(GetConsoleScreenBufferInfo(out, &info));
+		snapshot.Restore(out, COORD{width, static_cast<SHORT>(ResizeColorSnapshot::Height(info))});
+		for (SHORT y = 5; y <= 7; ++y)
+		{
+			WORD attrs[170] = {};
+			ASSERT_TRUE(ReadConsoleOutputAttribute(out, attrs, width, COORD{0, y}, &n));
+			ASSERT_EQ(static_cast<DWORD>(width), n);
+			EXPECT_EQ(y == 7 ? underline : reverse, attrs[1]);
+			for (int x = 2; x < width; ++x)
+				ASSERT_EQ(y == 7 && x >= 6 && x < 9 ? reverse : 0x07, attrs[x]) << "row=" << y << " x=" << x;
+		}
 	}
 }
 

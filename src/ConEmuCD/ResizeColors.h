@@ -81,19 +81,21 @@ public:
 
 			if (!end || end >= overlap)
 				continue;
-			const WORD lastColor = LOBYTE(row[end - 1].Attributes);
+			// Inverse and underline survive in the high byte even when
+			// both palette indices are identical to the default text.
+			constexpr WORD styleMask = 0x00FF | COMMON_LVB_REVERSE_VIDEO | COMMON_LVB_UNDERSCORE;
+			const int lastStyle = row[end - 1].Attributes & styleMask;
 			int first = width, last = -1;
 			for (int x = end; x < width; ++x)
 			{
-				// Only repair the uniform fill left by conhost. Preserve LVB
-				// flags and never rewrite characters, including wide cells.
-				if (LOBYTE(row[x].Attributes) != lastColor)
+				// Only repair a uniform fill. Keep wide-cell and grid flags.
+				if ((row[x].Attributes & styleMask) != lastStyle)
 				{
 					last = -1;
 					break;
 				}
 				const WORD saved = oldRow[std::min(x, oldWidth - 1)].Attributes;
-				attributes[x] = (row[x].Attributes & 0xFF00) | LOBYTE(saved);
+				attributes[x] = static_cast<WORD>((row[x].Attributes & ~styleMask) | (saved & styleMask));
 				if (attributes[x] != row[x].Attributes)
 				{
 					first = std::min(first, x);
